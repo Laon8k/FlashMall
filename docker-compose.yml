@@ -1,0 +1,80 @@
+version: '3.8'
+
+services:
+  # MySQL Database
+  flashmall-mysql:
+    image: mysql:8.0
+    container_name: flashmall-mysql
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: password
+      MYSQL_DATABASE: flashmall
+    ports:
+      - "3306:3306"
+    volumes:
+      - ./src/main/resources/schema.sql:/docker-entrypoint-initdb.d/schema.sql
+    networks:
+      - flashmall-network
+
+  # Redis Cache
+  flashmall-redis:
+    image: redis:7.0-alpine
+    container_name: flashmall-redis
+    restart: always
+    ports:
+      - "6379:6379"
+    networks:
+      - flashmall-network
+
+  # Backend Instance 1
+  flashmall-backend-1:
+    build: .
+    container_name: flashmall-backend-1
+    depends_on:
+      - flashmall-mysql
+      - flashmall-redis
+    environment:
+      - DB_HOST=flashmall-mysql
+      - DB_USER=root
+      - DB_PASSWORD=password
+      - REDIS_HOST=flashmall-redis
+    ports:
+      - "8081:8080"
+    networks:
+      - flashmall-network
+
+  # Backend Instance 2
+  flashmall-backend-2:
+    build: .
+    container_name: flashmall-backend-2
+    depends_on:
+      - flashmall-mysql
+      - flashmall-redis
+    environment:
+      - DB_HOST=flashmall-mysql
+      - DB_USER=root
+      - DB_PASSWORD=password
+      - REDIS_HOST=flashmall-redis
+    ports:
+      - "8082:8080"
+    networks:
+      - flashmall-network
+
+  # Nginx Load Balancer and Static File Server
+  flashmall-nginx:
+    image: nginx:latest
+    container_name: flashmall-nginx
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./static:/usr/share/nginx/html:ro
+    depends_on:
+      - flashmall-backend-1
+      - flashmall-backend-2
+    networks:
+      - flashmall-network
+
+networks:
+  flashmall-network:
+    driver: bridge

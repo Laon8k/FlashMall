@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Goods Detail</title>
+    <link rel="stylesheet" href="/css/style.css">
+    <script src="https://cdn.bootcdn.net/ajax/libs/jquery/3.6.0/jquery.min.js"></script>
+</head>
+<body>
+    <div class="container">
+        <h1>Goods Detail</h1>
+        <div id="goods-info" class="card">
+            <p>Loading...</p>
+        </div>
+    </div>
+
+    <script>
+        $(function() {
+            // Assume goods id is 1 for demo
+            const goodsId = 1;
+            $.get('/api/v1/goods/' + goodsId, function(res) {
+                if (res.code === 200) {
+                    const goods = res.data;
+                    let html = `
+                        <h2>${goods.name}</h2>
+                        <p class="title">${goods.title}</p>
+                        <p class="price">Price: ￥${goods.price}</p>
+                        <p class="stock">Stock: ${goods.stock}</p>
+                        <div class="detail">${goods.detail}</div>
+                    `;
+                    $('#goods-info').html(html);
+                } else {
+                    alert(res.message);
+                }
+            });
+        });
+    </script>
+</body>
+</html>
