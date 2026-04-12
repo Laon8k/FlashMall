@@ -1,10 +1,10 @@
 version: '3.8'
 
 services:
-  # MySQL Database
-  flashmall-mysql:
+  # MySQL Master
+  flashmall-mysql-master:
     image: mysql:8.0
-    container_name: flashmall-mysql
+    container_name: flashmall-mysql-master
     restart: always
     environment:
       MYSQL_ROOT_PASSWORD: password
@@ -13,6 +13,25 @@ services:
       - "3306:3306"
     volumes:
       - ./src/main/resources/schema.sql:/docker-entrypoint-initdb.d/schema.sql
+      - ./conf/mysql/master/my.cnf:/etc/mysql/conf.d/my.cnf
+    networks:
+      - flashmall-network
+
+  # MySQL Slave
+  flashmall-mysql-slave:
+    image: mysql:8.0
+    container_name: flashmall-mysql-slave
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: password
+      MYSQL_DATABASE: flashmall
+    ports:
+      - "3307:3306"
+    volumes:
+      - ./conf/mysql/slave/my.cnf:/etc/mysql/conf.d/my.cnf
+      - ./conf/mysql/init-replication.sh:/docker-entrypoint-initdb.d/init-replication.sh
+    depends_on:
+      - flashmall-mysql-master
     networks:
       - flashmall-network
 
@@ -26,18 +45,48 @@ services:
     networks:
       - flashmall-network
 
+  # Kafka
+  zookeeper:
+    image: bitnami/zookeeper:3.9
+    container_name: flashmall-zookeeper
+    ports:
+      - "2181:2181"
+    environment:
+      - ALLOW_ANONYMOUS_LOGIN=yes
+    networks:
+      - flashmall-network
+
+  kafka:
+    image: bitnami/kafka:3.5
+    container_name: flashmall-kafka
+    ports:
+      - "9092:9092"
+    environment:
+      - KAFKA_CFG_ZOOKEEPER_CONNECT=zookeeper:2181
+      - ALLOW_PLAINTEXT_LISTENER=yes
+      - KAFKA_CFG_LISTENERS=PLAINTEXT://:9092
+      - KAFKA_CFG_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092
+    depends_on:
+      - zookeeper
+    networks:
+      - flashmall-network
+
   # Backend Instance 1
   flashmall-backend-1:
     build: .
     container_name: flashmall-backend-1
     depends_on:
-      - flashmall-mysql
+      - flashmall-mysql-master
+      - flashmall-mysql-slave
       - flashmall-redis
+      - kafka
     environment:
-      - DB_HOST=flashmall-mysql
+      - DB_MASTER_HOST=flashmall-mysql-master
+      - DB_SLAVE_HOST=flashmall-mysql-slave
       - DB_USER=root
       - DB_PASSWORD=password
       - REDIS_HOST=flashmall-redis
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
     ports:
       - "8081:8080"
     networks:
@@ -48,13 +97,17 @@ services:
     build: .
     container_name: flashmall-backend-2
     depends_on:
-      - flashmall-mysql
+      - flashmall-mysql-master
+      - flashmall-mysql-slave
       - flashmall-redis
+      - kafka
     environment:
-      - DB_HOST=flashmall-mysql
+      - DB_MASTER_HOST=flashmall-mysql-master
+      - DB_SLAVE_HOST=flashmall-mysql-slave
       - DB_USER=root
       - DB_PASSWORD=password
       - REDIS_HOST=flashmall-redis
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
     ports:
       - "8082:8080"
     networks:
