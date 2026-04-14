@@ -6,4 +6,5 @@ import com.flashmall.seckill.entity.Order;
 
 public interface OrderService extends IService<Order> {
     Result<Long> seckill(Long userId, Long goodsId);
+    Result<String> payOrder(Long orderId);
 }

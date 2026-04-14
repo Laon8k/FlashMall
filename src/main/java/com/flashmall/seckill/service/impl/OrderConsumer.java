@@ -14,7 +14,14 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.util.Map;
 
-@Service
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.stereotype.Component;
+
+import java.math.BigDecimal;
+import java.util.Map;
+
+@Component
 @Slf4j
 public class OrderConsumer {
 
@@ -27,31 +34,61 @@ public class OrderConsumer {
     @Autowired
     private ObjectMapper objectMapper;
 
-    @KafkaListener(topics = "seckill-orders", groupId = "seckill-group")
+    @Autowired
+    private KafkaTemplate<String, String> kafkaTemplate;
+
+    @Autowired
+    private StringRedisTemplate redisTemplate;
+
+    private static final String TOPIC_SECKILL_START = "seckill-start";
+    private static final String TOPIC_STOCK_DEDUCTED = "stock-deducted";
+    private static final String TOPIC_SECKILL_ROLLBACK = "seckill-rollback";
+    private static final String STOCK_KEY_PREFIX = "seckill:stock:";
+    private static final String USER_SECKILL_KEY_PREFIX = "seckill:user:";
+
+    /**
+     * STOCK SERVICE: Listen for seckill start and deduct DB stock
+     */
+    @KafkaListener(topics = TOPIC_SECKILL_START, groupId = "stock-service-group")
     @Transactional
-    public void receiveOrder(String message) {
-        log.info("Received order message from Kafka: {}", message);
+    public void handleStockDeduction(String message) {
+        log.info("[Stock Service] Processing stock deduction: {}", message);
+        try {
+            Map<String, Object> orderMap = objectMapper.readValue(message, Map.class);
+            Long goodsId = Long.valueOf(orderMap.get("goodsId").toString());
+
+            // 1. Try to deduct stock in DB
+            int rows = goodsMapper.updateStock(goodsId);
+            if (rows > 0) {
+                log.info("[Stock Service] DB Stock deducted for goods: {}", goodsId);
+                // 2. Notify success to next stage (Saga)
+                kafkaTemplate.send(TOPIC_STOCK_DEDUCTED, message);
+            } else {
+                log.error("[Stock Service] DB Stock NOT enough for goods: {}", goodsId);
+                // 3. Notify failure to rollback (Saga Compensation)
+                kafkaTemplate.send(TOPIC_SECKILL_ROLLBACK, message);
+            }
+        } catch (Exception e) {
+            log.error("[Stock Service] Error processing message: {}", message, e);
+            // In a real microservice, you'd handle retries or send to a dead-letter queue
+        }
+    }
+
+    /**
+     * ORDER SERVICE: Listen for stock deduction success and create DB order
+     */
+    @KafkaListener(topics = TOPIC_STOCK_DEDUCTED, groupId = "order-service-group")
+    @Transactional
+    public void handleOrderCreation(String message) {
+        log.info("[Order Service] Creating order in DB: {}", message);
         try {
             Map<String, Object> orderMap = objectMapper.readValue(message, Map.class);
             Long orderId = Long.valueOf(orderMap.get("orderId").toString());
             Long userId = Long.valueOf(orderMap.get("userId").toString());
             Long goodsId = Long.valueOf(orderMap.get("goodsId").toString());
 
-            // 1. Check DB stock (Final consistency check)
             Goods goods = goodsMapper.selectById(goodsId);
-            if (goods == null || goods.getStock() <= 0) {
-                log.error("DB Stock sold out for goods: {}", goodsId);
-                return;
-            }
-
-            // 2. Reduce DB stock
-            int rows = goodsMapper.updateStock(goodsId);
-            if (rows <= 0) {
-                log.error("Failed to update DB stock for goods: {}", goodsId);
-                return;
-            }
-
-            // 3. Create DB order
+            
             Order order = new Order();
             order.setId(orderId);
             order.setUserId(userId);
@@ -60,10 +97,35 @@ public class OrderConsumer {
             order.setStatus(0); // Unpaid
             orderMapper.insert(order);
 
-            log.info("Order successfully created in DB: {}", orderId);
-
+            log.info("[Order Service] Order successfully created: {}", orderId);
         } catch (Exception e) {
-            log.error("Error processing Kafka order message: {}", message, e);
+            log.error("[Order Service] Critical failure in order creation: {}", message, e);
+            // If this fails, we'd need a compensation for the stock deduction too
+            kafkaTemplate.send(TOPIC_SECKILL_ROLLBACK, message);
+        }
+    }
+
+    /**
+     * COMPENSATION: Listen for seckill rollback and restore Redis stock
+     */
+    @KafkaListener(topics = TOPIC_SECKILL_ROLLBACK, groupId = "order-service-group")
+    public void handleSeckillRollback(String message) {
+        log.warn("[Compensation] Rolling back Redis seckill state: {}", message);
+        try {
+            Map<String, Object> orderMap = objectMapper.readValue(message, Map.class);
+            Long userId = Long.valueOf(orderMap.get("userId").toString());
+            Long goodsId = Long.valueOf(orderMap.get("goodsId").toString());
+
+            String stockKey = STOCK_KEY_PREFIX + goodsId;
+            String userKey = USER_SECKILL_KEY_PREFIX + userId + ":" + goodsId;
+
+            // Restore Redis stock and allow user to try again (idempotency removal)
+            redisTemplate.opsForValue().increment(stockKey);
+            redisTemplate.delete(userKey);
+            
+            log.info("[Compensation] Redis state rolled back for user {} and goods {}", userId, goodsId);
+        } catch (Exception e) {
+            log.error("[Compensation] Error in seckill rollback: {}", message, e);
         }
     }
 }

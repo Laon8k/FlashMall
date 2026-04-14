@@ -19,4 +19,9 @@ public class SeckillController {
         }
         return orderService.seckill(userId, goodsId);
     }
+
+    @PostMapping("/pay/{orderId}")
+    public Result<String> pay(@PathVariable Long orderId) {
+        return orderService.payOrder(orderId);
+    }
 }
